@@ -1,0 +1,1096 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VINTAGE STYLE SHOP - Workwear & Gear</title>
+    <!-- โหลด Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- โหลด Font Awesome สำหรับ Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Noto+Sans+Thai:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', 'Noto Sans Thai', sans-serif;
+            background-color: #f8f8f8;
+        }
+        .vintage-button {
+            transition: all 0.2s;
+            text-transform: uppercase;
+        }
+        .vintage-button:hover {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+            transform: translateY(-1px);
+        }
+        /* Custom scrollbar for better look */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-thumb {
+            background-color: #a0a0a0;
+            border-radius: 4px;
+        }
+        .text-brown-700 { color: #8B4513; }
+    </style>
+</head>
+<body>
+
+    <!-- Main Application Container -->
+    <div id="app" class="min-h-screen flex flex-col">
+        <!-- Header will be injected here -->
+        <header id="header-container"></header>
+
+        <!-- Main Content (Pages) will be injected here -->
+        <main id="content-container" class="flex-grow"></main>
+
+        <!-- Footer will be injected here -->
+        <footer id="footer-container"></footer>
+    </div>
+
+    <!-- Firebase Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, query, updateDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db;
+        let auth;
+        let userId = null;
+        let isAuthReady = false;
+
+        // --- Utility Functions for Firestore ---
+
+        /**
+         * @returns {string} The path to the user's cart document.
+         */
+        function getCartDocPath() {
+            if (!userId) {
+                console.error("User ID is not set. Cannot get cart path.");
+                return null;
+            }
+            // Private data storage path: /artifacts/{appId}/users/{userId}/{collection_name}
+            return `artifacts/${appId}/users/${userId}/cart/items`;
+        }
+
+        /**
+         * Saves the current cart to Firestore.
+         * @param {Array<Object>} cartItems
+         */
+        async function saveCartToFirestore(cartItems) {
+            if (!isAuthReady || !userId) {
+                console.warn("Authentication not ready. Cannot save cart.");
+                return;
+            }
+            const cartDocRef = doc(db, getCartDocPath());
+            try {
+                // Since the cart is an array of objects, we wrap it in an object for the document.
+                await setDoc(cartDocRef, { cart: cartItems });
+                // console.log("Cart saved to Firestore successfully.");
+            } catch (e) {
+                console.error("Error saving cart to Firestore:", e);
+                // Fallback to state update if save fails (UI will still look updated)
+                window.appState.setCart(cartItems);
+            }
+        }
+
+        // --- Cart Operations using Firestore and State ---
+
+        /**
+         * Adds or updates a product in the cart, then saves to Firestore.
+         * @param {Object} product - The product object to add.
+         * @param {number} quantity - The quantity to add/set.
+         */
+        window.appState.addToCart = async (product, quantity = 1) => {
+            let cart = [...window.appState.state.cartItems];
+            const existingItemIndex = cart.findIndex(item => item.id === product.id);
+
+            if (existingItemIndex > -1) {
+                // Update quantity
+                cart[existingItemIndex].quantity += quantity;
+                if (cart[existingItemIndex].quantity <= 0) {
+                     // Remove item if quantity is zero or less
+                    cart = cart.filter(item => item.id !== product.id);
+                }
+            } else {
+                // Add new item
+                if (quantity > 0) {
+                    cart.push({
+                        ...product,
+                        quantity: quantity
+                    });
+                }
+            }
+
+            // Update local state immediately for fast UI response
+            window.appState.setCart(cart);
+
+            // Save to Firestore
+            await saveCartToFirestore(cart);
+        };
+
+        /**
+         * Updates the quantity of a single item and saves to Firestore.
+         * @param {string} productId
+         * @param {number} newQuantity
+         */
+        window.appState.updateCartQuantity = async (productId, newQuantity) => {
+            let cart = [...window.appState.state.cartItems];
+            const itemIndex = cart.findIndex(item => item.id === productId);
+
+            if (itemIndex > -1) {
+                if (newQuantity > 0) {
+                    cart[itemIndex].quantity = newQuantity;
+                } else {
+                    // Remove if quantity is 0 or less
+                    cart = cart.filter(item => item.id !== productId);
+                }
+                window.appState.setCart(cart);
+                await saveCartToFirestore(cart);
+            }
+        };
+
+        /**
+         * Removes an item from the cart and saves to Firestore.
+         * @param {string} productId
+         */
+        window.appState.removeFromCart = async (productId) => {
+            const cart = window.appState.state.cartItems.filter(item => item.id !== productId);
+            window.appState.setCart(cart);
+            await saveCartToFirestore(cart);
+        };
+
+        /**
+         * Clears the entire cart and saves to Firestore.
+         */
+        window.appState.clearCart = async () => {
+            window.appState.setCart([]);
+            await saveCartToFirestore([]);
+        };
+
+        // --- Initialization and Auth ---
+        async function initFirebase() {
+            if (!firebaseConfig.apiKey) {
+                console.error("Firebase config is missing. Running without persistent storage.");
+                isAuthReady = true;
+                window.appState.render(); // Render UI without Firestore dependency
+                return;
+            }
+
+            try {
+                // setLogLevel('Debug'); // Uncomment for verbose logging
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                window.appState.db = db; // Attach db to state for other modules if needed
+
+                // 1. Authenticate user
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                // 2. Set up Auth State Listener
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        isAuthReady = true;
+                        console.log(`User authenticated. UID: ${userId}`);
+                        // 3. Start listening to cart changes only after auth is ready
+                        listenForCartChanges();
+                    } else {
+                        // This case should ideally not happen in the environment, but handle it
+                        userId = null;
+                        isAuthReady = true;
+                        window.appState.render(); // Render base UI
+                    }
+                });
+
+            } catch (error) {
+                console.error("Error during Firebase initialization or sign-in:", error);
+                isAuthReady = true;
+                window.appState.render();
+            }
+        }
+
+        function listenForCartChanges() {
+            if (!db || !userId) return;
+
+            const cartDocRef = doc(db, getCartDocPath());
+            onSnapshot(cartDocRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    const firestoreCart = data.cart || [];
+                    // Update the local state and re-render the UI
+                    window.appState.setCart(firestoreCart);
+                    console.log(`Cart loaded/updated from Firestore. Items: ${firestoreCart.length}`);
+                } else {
+                    // Document doesn't exist, maybe it's a new user. Initialize with empty cart.
+                    console.log("Cart document not found. Initializing empty cart.");
+                    window.appState.setCart([]);
+                    saveCartToFirestore([]); // Create the document
+                }
+            }, (error) => {
+                console.error("Error listening to cart changes:", error);
+            });
+        }
+
+        // Start the process
+        initFirebase();
+    </script>
+
+    <script>
+        // --- Mock Product Data (30 items total) ---
+        const MOCK_PRODUCTS = [
+            // MEN (10)
+            { id: 'M1', category: 'Men', name: 'เสื้อแจ็คเก็ต Workwear ทรงหลวม', price: 2990.00, imageUrl: 'c.webp', color: 'สีน้ำตาล', rating: 4.5 },
+            { id: 'M2', category: 'Men', name: 'กางเกงยีนส์ขาตรง 1889', price: 1590.00, imageUrl: 'ka.webp', color: 'สีน้ำเงินเข้ม', rating: 4.2 },
+            { id: 'M3', category: 'Men', name: 'เสื้อยืด Heavyweight - สีครีม', price: 990.00, imageUrl: 's.jpg', color: 'สีครีม', rating: 4.7 },
+            { id: 'M4', category: 'Men', name: 'เสื้อกันหนาว Crewneck Fleece', price: 1850.00, imageUrl: 'cc.png', color: 'สีเขียวทหาร', rating: 4.6 },
+            { id: 'M5', category: 'Men', name: 'เสื้อเชิ้ตลายตาราง Flannel', price: 1290.00, imageUrl: 'ss.jpg', color: 'ลายแดง/ดำ', rating: 4.4 },
+            { id: 'M6', category: 'Men', name: 'หมวกแก๊ปตาข่าย Rugged Flex®', price: 750.00, imageUrl: 'sa.jpg', color: 'สีดำ', rating: 4.1 },
+            { id: 'M7', category: 'Men', name: 'เสื้อฮู้ดดี้ซิปหน้า Extreme Warm', price: 4500.00, imageUrl: 'va.png', color: 'สีเทาเข้ม', rating: 4.8 },
+            { id: 'M8', category: 'Men', name: 'เสื้อแขนยาวลายพราง', price: 1150.00, imageUrl: 'ba.jpg', color: 'ลายพราง', rating: 4.3 },
+            { id: 'M9', category: 'Men', name: 'กางเกงช่าง Bib Overall', price: 3200.00, imageUrl: 'ca.webp', color: 'สีดัก', rating: 4.5 },
+            { id: 'M10', category: 'Men', name: 'เข็มขัดผ้าไนลอน Workwear', price: 650.00, imageUrl: 'fa.avif', color: 'สีกากี', rating: 4.0 },
+
+            // WOMEN (10)
+            { id: 'W1', category: 'Women', name: 'เสื้อแจ็คเก็ต Sherpa Lined - แดง', price: 2800.00, imageUrl: 'gr.webp', color: 'สีแดง', rating: 4.5 },
+            { id: 'W2', category: 'Women', name: 'จั๊มสูท Utility ทรงพอดีตัว', price: 1990.00, imageUrl: 'ew.webp', color: 'สีเขียวอ่อน', rating: 4.2 },
+            { id: 'W3', category: 'Women', name: 'เสื้อฮู้ดดี้ Oversize - สีเทา', price: 1690.00, imageUrl: 'wr.jpg', color: 'สีเทาอ่อน', rating: 4.7 },
+            { id: 'W4', category: 'Women', name: 'กางเกงคาร์โก้ Dickies - ดำ', price: 1390.00, imageUrl: 'sq.webp', color: 'สีดำ', rating: 4.6 },
+            { id: 'W5', category: 'Women', name: 'เสื้อยืดโลโก้ Dickies Oversize', price: 890.00, imageUrl: 'qw.jpg', color: 'สีดำ', rating: 4.4 },
+            { id: 'W6', category: 'Women', name: 'รองเท้าผ้าใบ Dickies - ขาว', price: 1550.00, imageUrl: 'ro.jpg', color: 'สีขาว', rating: 4.1 },
+            { id: 'W7', category: 'Women', name: 'หมวก Beanie ถักสีดำ', price: 650.00, imageUrl: 'gt.png', color: 'สีดำ', rating: 4.8 },
+            { id: 'W8', category: 'Women', name: 'เสื้อแขนสั้นลายดอกไม้ Dickies', price: 1100.00, imageUrl: 'iu.jpg', color: 'ลายม่วง', rating: 4.3 },
+            { id: 'W9', category: 'Women', name: 'กางเกงขาสั้นผ้าแคนวาส', price: 1050.00, imageUrl: 'lo.jpg', color: 'สีกากีอ่อน', rating: 4.5 },
+            { id: 'W10', category: 'Women', name: 'ชุดวอร์มทรงสปอร์ต', price: 2200.00, imageUrl: 'po.jpg', color: 'สีเทาน้ำเงิน', rating: 4.0 },
+
+            // ACCESSORIES (10)
+            { id: 'A1', category: 'Accessories', name: 'แว่นกันแดด Dickies - ดำ', price: 950.00, imageUrl: 'ft.jpg', color: 'สีดำ', rating: 4.7 },
+            { id: 'A2', category: 'Accessories', name: 'กระเป๋าเป้สะพายหลัง Carhartt', price: 1990.00, imageUrl: 'rt.jpg', color: 'สีดำ', rating: 4.9 },
+            { id: 'A3', category: 'Accessories', name: 'หมวก Dickies Trucker - แดง/น้ำเงิน', price: 890.00, imageUrl: 'ty.jpg', color: 'หลากสี', rating: 4.5 },
+            { id: 'A4', category: 'Accessories', name: 'กระเป๋าสตางค์ผ้าแคนวาส', price: 450.00, imageUrl: 'kf.jpg', color: 'สีน้ำตาล', rating: 4.3 },
+            { id: 'A5', category: 'Accessories', name: 'ถุงเท้า Workwear หนาพิเศษ', price: 350.00, imageUrl: 'hy.jpg', color: 'สีเทา', rating: 4.6 },
+            { id: 'A6', category: 'Accessories', name: 'พวงกุญแจโลโก้ Dickies', price: 190.00, imageUrl: 'll.jpg', color: 'สีส้ม', rating: 4.0 },
+            { id: 'A7', category: 'Accessories', name: 'หมวก Beanie ถัก Carhartt', price: 790.00, imageUrl: 'ki.webp', color: 'สีดำ/โลโก้ครีม', rating: 4.8 },
+            { id: 'A8', category: 'Accessories', name: 'รองเท้าแตะ Dickies', price: 590.00, imageUrl: 'yu.webp', color: 'สีดำ', rating: 4.2 },
+            { id: 'A9', category: 'Accessories', name: 'ผ้าพันคอ Flannel', price: 990.00, imageUrl: 'nh.webp', color: 'ลายสก๊อต', rating: 4.4 },
+            { id: 'A10', category: 'Accessories', name: 'ถุงมือ Workwear กันหนาว', price: 1100.00, imageUrl: 'kl.jpg', color: 'สีเทาเข้ม', rating: 4.5 },
+        ];
+
+        // --- Application State Management ---
+        const initialProducts = MOCK_PRODUCTS;
+        const initialProductDetails = initialProducts[0] || null;
+
+        window.appState = {
+            state: {
+                page: 'Home', // Home, Men, Women, All, ProductDetails, Cart, Checkout, Search
+                products: initialProducts,
+                filteredProducts: initialProducts,
+                productDetails: initialProductDetails,
+                cartItems: [], // Loaded from Firestore
+                searchTerm: '',
+                checkoutStep: 1, // 1: Shipping, 2: Payment, 3: Confirmation
+                shippingInfo: {},
+                paymentInfo: {}
+            },
+            setState(newState) {
+                // Merge new state with existing state
+                this.state = { ...this.state, ...newState };
+                // Re-render the application when state changes
+                this.render();
+            },
+            // Special setter for cart (used by Firestore listener)
+            setCart(cart) {
+                this.state.cartItems = cart;
+                this.render();
+            },
+            // Navigate function
+            navigate(page, params = {}) {
+                let newState = { page, searchTerm: '', checkoutStep: 1 }; // Reset search and checkout step on navigation
+                if (page === 'ProductDetails' && params.productId) {
+                    newState.productDetails = this.state.products.find(p => p.id === params.productId) || this.state.products[0];
+                } else if (page === 'Men' || page === 'Women' || page === 'Accessories' || page === 'All Products') {
+                    const category = page === 'All Products' ? '' : page;
+                    newState.filteredProducts = this.state.products.filter(p => !category || p.category === category);
+                } else if (page === 'Search' && params.searchTerm) {
+                    this.searchProducts(params.searchTerm);
+                }
+                this.setState(newState);
+                window.scrollTo(0, 0); // Scroll to top on page change
+            },
+            // Search function
+            searchProducts(term) {
+                const lowerTerm = term.toLowerCase();
+                const results = this.state.products.filter(p =>
+                    p.name.toLowerCase().includes(lowerTerm) ||
+                    p.category.toLowerCase().includes(lowerTerm)
+                );
+                this.setState({
+                    page: 'Search',
+                    searchTerm: term,
+                    filteredProducts: results
+                });
+            },
+            // Cart functions (implemented in the Firebase module for persistence)
+            addToCart: (product, quantity) => { console.error("Cart function not initialized with persistence."); },
+            updateCartQuantity: (id, qty) => { console.error("Cart function not initialized with persistence."); },
+            removeFromCart: (id) => { console.error("Cart function not initialized with persistence."); },
+            clearCart: () => { console.error("Cart function not initialized with persistence."); },
+
+            // --- Main Render Function ---
+            render() {
+                document.getElementById('header-container').innerHTML = this.renderHeader();
+                document.getElementById('content-container').innerHTML = this.renderPage();
+                document.getElementById('footer-container').innerHTML = this.renderFooter();
+
+                // Attach event listeners after rendering
+                this.attachEventListeners();
+            },
+            // --- Event Listener Attachment ---
+            attachEventListeners() {
+                // Search listener
+                document.getElementById('search-form')?.addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    const searchTerm = document.getElementById('search-input').value;
+                    if (searchTerm) {
+                        this.searchProducts(searchTerm);
+                    }
+                });
+
+                // Cart/Checkout listeners
+                if (this.state.page === 'Cart') {
+                    document.getElementById('cart-list')?.addEventListener('change', (e) => {
+                        if (e.target.name === 'quantity') {
+                            const productId = e.target.dataset.id;
+                            const newQuantity = parseInt(e.target.value, 10);
+                            this.updateCartQuantity(productId, newQuantity);
+                        }
+                    });
+                    document.getElementById('cart-list')?.addEventListener('click', (e) => {
+                        if (e.target.closest('.remove-item')) {
+                            const productId = e.target.closest('.remove-item').dataset.id;
+                            this.removeFromCart(productId);
+                        }
+                    });
+                    document.getElementById('checkout-button')?.addEventListener('click', () => {
+                        this.navigate('Checkout');
+                    });
+                }
+
+                // Checkout Form listeners
+                if (this.state.page === 'Checkout') {
+                    document.getElementById('shipping-form')?.addEventListener('submit', (e) => {
+                        e.preventDefault();
+                        const data = Object.fromEntries(new FormData(e.target).entries());
+                        this.setState({ checkoutStep: 2, shippingInfo: data });
+                    });
+                    document.getElementById('payment-form')?.addEventListener('submit', (e) => {
+                        e.preventDefault();
+                        const data = Object.fromEntries(new FormData(e.target).entries());
+                        this.setState({ checkoutStep: 3, paymentInfo: data });
+                    });
+                    document.getElementById('confirm-order-button')?.addEventListener('click', async () => {
+                        // Simulate order completion
+                        await this.clearCart();
+                        this.setState({ checkoutStep: 4 }); // Custom step for completion screen
+                    });
+                }
+            },
+
+            // --- UI Rendering Templates ---
+
+            renderHeader() {
+                const cartCount = this.state.cartItems.reduce((acc, item) => acc + item.quantity, 0);
+                const categories = ['Men', 'Women', 'Accessories'];
+
+                return `
+                    <div class="bg-white shadow-md sticky top-0 z-50">
+                        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                            <!-- Top Bar: Logo, Nav Links, Icons -->
+                            <div class="flex justify-between items-center h-16">
+                                <div class="flex items-center space-x-8">
+                                    <!-- Logo -->
+                                    <button onclick="window.appState.navigate('Home')" class="flex-shrink-0 flex items-center">
+                                        <div class="text-xl font-bold text-gray-900 border-2 border-gray-900 p-1 rounded-sm">
+                                            VINTAGE STYLE SHOP
+                                        </div>
+                                    </button>
+                                    <!-- Desktop Navigation -->
+                                    <nav class="hidden md:flex space-x-6 text-sm font-medium">
+                                        <button onclick="window.appState.navigate('Home')" class="text-gray-900 hover:text-brown-700 transition duration-150 ${this.state.page === 'Home' ? 'font-extrabold' : ''}">หน้าหลัก</button>
+                                        ${categories.map(cat => `
+                                            <button onclick="window.appState.navigate('${cat}')" class="text-gray-600 hover:text-brown-700 transition duration-150 ${this.state.page === cat ? 'font-extrabold' : ''}">${cat}</button>
+                                        `).join('')}
+                                        <button onclick="window.appState.navigate('All Products')" class="text-gray-600 hover:text-brown-700 transition duration-150 ${this.state.page === 'All Products' ? 'font-extrabold' : ''}">สินค้าทั้งหมด</button>
+                                    </nav>
+                                </div>
+
+                                <!-- Search and Icons -->
+                                <div class="flex items-center space-x-4">
+                                    <!-- Search Form (visible on desktop) -->
+                                    <form id="search-form" class="hidden lg:flex relative">
+                                        <input type="text" id="search-input" placeholder="ค้นหาสินค้า..."
+                                            class="p-2 border border-gray-300 rounded-lg text-sm focus:ring-brown-700 focus:border-brown-700 w-48 transition"
+                                            value="${this.state.searchTerm}">
+                                        <button type="submit" class="absolute right-0 top-0 mt-2.5 mr-3 text-gray-500 hover:text-gray-900">
+                                            <i class="fas fa-search"></i>
+                                        </button>
+                                    </form>
+
+                                    <!-- Icons -->
+                                    <button class="text-gray-600 hover:text-gray-900 transition"><i class="fas fa-user text-xl"></i></button>
+                                    <button onclick="window.appState.navigate('Cart')" class="relative text-gray-600 hover:text-gray-900 transition">
+                                        <i class="fas fa-shopping-cart text-xl"></i>
+                                        ${cartCount > 0 ? `<span class="absolute -top-2 -right-2 inline-flex items-center justify-center px-2 py-1 text-xs font-bold leading-none text-red-100 transform translate-x-1/2 -translate-y-1/2 bg-red-600 rounded-full">${cartCount}</span>` : ''}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- Mobile Search Bar (hidden on desktop) -->
+                    <div class="md:hidden bg-white shadow-sm p-3 border-t">
+                        <form id="search-form-mobile" class="relative" onsubmit="event.preventDefault(); window.appState.searchProducts(document.getElementById('search-input-mobile').value);">
+                            <input type="text" id="search-input-mobile" placeholder="ค้นหาสินค้า..."
+                                class="p-2 border border-gray-300 rounded-lg text-sm focus:ring-brown-700 focus:border-brown-700 w-full transition"
+                                value="${this.state.searchTerm}">
+                            <button type="submit" class="absolute right-0 top-0 mt-2.5 mr-3 text-gray-500 hover:text-gray-900">
+                                <i class="fas fa-search"></i>
+                            </button>
+                        </form>
+                    </div>
+                `;
+            },
+
+            // --- Product Card Template ---
+            renderProductCard(product) {
+                const formattedPrice = product.price.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+                const isNew = Math.random() < 0.2; // Mock 'NEW' tag
+
+                return `
+                    <div class="bg-white group rounded-lg overflow-hidden shadow-lg hover:shadow-xl transition duration-300 relative">
+                        <!-- 'NEW' Tag Mock -->
+                        ${isNew ? '<span class="absolute top-2 right-2 bg-red-600 text-white text-xs font-bold px-2 py-1 rounded-full z-10">NEW</span>' : ''}
+
+                        <!-- Product Image -->
+                        <div class="relative overflow-hidden">
+                            <img src="${product.imageUrl}" alt="${product.name}" class="w-full h-72 object-cover transition duration-500 group-hover:scale-105">
+                            <!-- Quick View Mock -->
+                            <button onclick="window.appState.navigate('ProductDetails', {productId: '${product.id}'})"
+                                class="absolute inset-0 bg-black bg-opacity-30 flex items-center justify-center opacity-0 group-hover:opacity-100 transition duration-300">
+                                <i class="fas fa-eye text-white text-3xl"></i>
+                            </button>
+                        </div>
+
+                        <!-- Product Info -->
+                        <div class="p-4 text-center">
+                            <span class="text-xs text-gray-500 uppercase">${product.category}</span>
+                            <h3 class="text-lg font-semibold mt-1 mb-2 truncate">${product.name}</h3>
+                            <div class="flex items-center justify-center text-sm text-yellow-500 mb-2">
+                                ${Array(Math.floor(product.rating)).fill('<i class="fas fa-star"></i>').join('')}
+                                ${Array(5 - Math.ceil(product.rating)).fill('<i class="far fa-star"></i>').join('')}
+                                <span class="text-gray-600 ml-1">(${product.rating})</span>
+                            </div>
+                            <p class="text-xl font-bold text-brown-700">฿${formattedPrice}</p>
+                            <button onclick="window.appState.addToCart(window.appState.state.products.find(p => p.id === '${product.id}'))"
+                                class="mt-4 bg-gray-900 text-white py-2 px-4 rounded-lg w-full hover:bg-brown-700 vintage-button text-sm">
+                                <i class="fas fa-shopping-basket mr-2"></i> เพิ่มลงตะกร้า
+                            </button>
+                        </div>
+                    </div>
+                `;
+            },
+
+            // --- Home Page Renderer ---
+            renderHome() {
+                const latestProducts = this.state.products.slice(0, 4);
+
+                return `
+                    <div class="pt-0 pb-12">
+                        <!-- Hero Banner 1 (Mockup Image 1 & 2 Style) -->
+                        <div class="relative h-[60vh] md:h-[80vh] bg-gray-900 overflow-hidden shadow-xl">
+                            <img src="gtt.png"
+                                onerror="this.src='https://placehold.co/1920x800/2C3E50/EAEAEA?text=Epic+Workwear+Collection+-+Vintage+Style';"
+                                alt="New Special Edition Workwear" class="absolute inset-0 w-full h-full object-cover opacity-60">
+                            <div class="absolute inset-0 flex flex-col justify-center items-center text-center p-4">
+                                <h1 class="text-4xl sm:text-6xl font-black text-white mb-4 leading-tight tracking-wider">
+                                    NEW SPECIAL-EDITION WORKWEAR
+                                </h1>
+                                <p class="text-lg sm:text-xl text-white max-w-2xl mb-8">
+                                    การเปิดตัวจำกัดฤดูกาล อัปเดตด้วยการออกแบบที่คำนึงถึงและไม่เหมือนใคร
+                                </p>
+                                <button onclick="window.appState.navigate('All Products')" class="bg-red-600 text-white text-lg font-bold py-3 px-8 rounded-lg vintage-button">
+                                    SHOP NEW ARRIVALS
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Banner 2: Category Spotlight -->
+                        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+                            <h2 class="text-3xl font-bold text-gray-900 mb-8 border-b-2 border-brown-700 inline-block pb-1">
+                                คอลเลกชันยอดนิยม
+                            </h2>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                                ${this.renderCategoryTile('Men', 'lop.jpeg')}
+                                ${this.renderCategoryTile('Women', 'kuio.jpg')}
+                                ${this.renderCategoryTile('Accessories', 'jui.jpg')}
+                            </div>
+                        </div>
+
+                        <!-- Featured Products Section -->
+                        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 bg-white rounded-xl shadow-lg mt-8">
+                            <h2 class="text-3xl font-bold text-gray-900 mb-8 text-center uppercase">สินค้าแนะนำ</h2>
+                            <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
+                                ${latestProducts.map(p => this.renderProductCard(p)).join('')}
+                            </div>
+                            <div class="text-center mt-10">
+                                <button onclick="window.appState.navigate('All Products')" class="bg-gray-900 text-white text-lg font-bold py-3 px-8 rounded-lg hover:bg-brown-700 vintage-button">
+                                    ดูสินค้าทั้งหมด <i class="fas fa-arrow-right ml-2"></i>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Blog/News Section (Mockup Image 5 Style) -->
+                        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 mt-8">
+                            <h2 class="text-3xl font-bold text-gray-900 mb-8 text-center border-b border-gray-300 pb-2 uppercase tracking-widest">
+                                ข่าวสารล่าสุด
+                            </h2>
+                            <div class="grid grid-cols-1 md:grid-cols-4 gap-6">
+                                ${this.renderNewsCard('เสื้อแจ็คเก็ตกันหนาว Workwear', 'DICKIES', 'dfg.png')}
+                                ${this.renderNewsCard('Dickies X Thrasher Collab', 'DICKIES', 'hh.png')}
+                                ${this.renderNewsCard('Vintage Utility Collection', 'DICKIES', 'asd.png')}
+                                ${this.renderNewsCard('สัมภาษณ์ Mike Anderson', 'DICKIES', 'cvb.jpg')}
+                            </div>
+                            <div class="text-center mt-10">
+                                <button class="bg-white border-2 border-red-600 text-red-600 font-bold py-2 px-6 rounded-lg hover:bg-red-600 hover:text-white transition duration-200">
+                                    แสดงทั้งหมด
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            },
+            renderCategoryTile(category, imageUrl) {
+                return `
+                    <div onclick="window.appState.navigate('${category}')"
+                        class="relative h-64 overflow-hidden rounded-xl shadow-xl cursor-pointer group">
+                        <img src="${imageUrl}" alt="${category}" class="w-full h-full object-cover transition duration-500 group-hover:scale-105 opacity-80 group-hover:opacity-90">
+                        <div class="absolute inset-0 bg-black bg-opacity-40 flex items-center justify-center">
+                            <h3 class="text-3xl font-extrabold text-white uppercase tracking-widest border-b-4 border-white pb-1">${category}</h3>
+                        </div>
+                    </div>
+                `;
+            },
+            renderNewsCard(title, blog, imageUrl) {
+                return `
+                    <div class="rounded-lg overflow-hidden shadow-lg bg-white">
+                        <img src="${imageUrl}" alt="${title}" class="w-full h-40 object-cover">
+                        <div class="p-4">
+                            <p class="text-sm text-gray-500 mb-1">Blog Content: ${blog}</p>
+                            <h4 class="font-semibold text-gray-900 truncate">${title}</h4>
+                        </div>
+                    </div>
+                `;
+            },
+
+            // --- Product List Page Renderer ---
+            renderProductList(title, products) {
+                return `
+                    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+                        <!-- Breadcrumb & Title (Mockup Image 1 Style) -->
+                        <div class="mb-8">
+                            <p class="text-sm text-gray-500 mb-2">
+                                <span onclick="window.appState.navigate('Home')" class="cursor-pointer hover:text-brown-700">Home</span> / 
+                                <span class="text-gray-900">${title}</span>
+                            </p>
+                            <h1 class="text-4xl font-black text-gray-900 uppercase">${title}</h1>
+                            <p class="text-sm text-gray-600 mt-1">${products.length} รายการ</p>
+                        </div>
+                        
+                        ${products.length === 0 && this.state.searchTerm ? `<div class="p-8 bg-yellow-100 rounded-xl text-center text-xl text-yellow-800"><i class="fas fa-exclamation-triangle mr-2"></i> ไม่พบสินค้าสำหรับคำว่า "${this.state.searchTerm}"</div>` : ''}
+
+                        <!-- Product Grid (Mockup Image 4 Style) -->
+                        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-6">
+                            ${products.map(p => this.renderProductCard(p)).join('')}
+                        </div>
+                    </div>
+                `;
+            },
+
+            // --- Product Details Page Renderer ---
+            renderProductDetails() {
+                const p = this.state.productDetails;
+                if (!p) return this.renderPageNotFound();
+                const formattedPrice = p.price.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+                return `
+                    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 bg-white rounded-xl shadow-lg my-8">
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-12">
+                            <!-- Image Gallery -->
+                            <div class="flex flex-col space-y-4">
+                                <img src="${p.imageUrl}" alt="${p.name}" class="w-full h-auto object-cover rounded-lg shadow-xl">
+                                <div class="grid grid-cols-4 gap-2">
+                                    <!-- Mockup additional images -->
+                                    <img src="${p.imageUrl.replace('400x400', '100x100').replace('text', 'Detail+1')}" class="w-full h-24 object-cover rounded-lg border-2 border-brown-700 cursor-pointer">
+                                    <img src="${p.imageUrl.replace('400x400', '100x100').replace('text', 'Detail+2')}" class="w-full h-24 object-cover rounded-lg opacity-70 cursor-pointer">
+                                    <img src="${p.imageUrl.replace('400x400', '100x100').replace('text', 'Detail+3')}" class="w-full h-24 object-cover rounded-lg opacity-70 cursor-pointer">
+                                    <img src="${p.imageUrl.replace('400x400', '100x100').replace('text', 'Detail+4')}" class="w-full h-24 object-cover rounded-lg opacity-70 cursor-pointer">
+                                </div>
+                            </div>
+
+                            <!-- Product Info & Actions -->
+                            <div>
+                                <h1 class="text-3xl font-black text-gray-900 mb-2">${p.name}</h1>
+                                <p class="text-xl font-bold text-brown-700 mb-4">฿${formattedPrice}</p>
+
+                                <div class="flex items-center text-lg text-yellow-500 mb-6">
+                                    ${Array(Math.floor(p.rating)).fill('<i class="fas fa-star"></i>').join('')}
+                                    ${Array(5 - Math.ceil(p.rating)).fill('<i class="far fa-star"></i>').join('')}
+                                    <span class="text-gray-600 ml-2">(${p.rating} ดาว)</span>
+                                </div>
+
+                                <p class="text-gray-700 mb-6">
+                                    เสื้อผ้าสไตล์วินเทจ Workwear ตัวนี้สร้างจากวัสดุที่ทนทานต่อการใช้งานหนัก 
+                                    เหมาะสำหรับทุกสภาวะอากาศและการทำงานที่ต้องการความแข็งแกร่ง 
+                                    ดีไซน์คลาสสิกที่ไม่มีวันตกยุค พร้อมความสบายที่ทำให้คุณเคลื่อนไหวได้อย่างอิสระ
+                                </p>
+
+                                <!-- Options: Color & Size Mock -->
+                                <div class="mb-6 space-y-4">
+                                    <div>
+                                        <label class="block text-sm font-medium text-gray-700">สี: <span class="font-bold">${p.color}</span></label>
+                                        <div class="flex space-x-2 mt-1">
+                                            <span class="w-8 h-8 rounded-full border-2 border-brown-700 bg-red-600 cursor-pointer"></span>
+                                            <span class="w-8 h-8 rounded-full border border-gray-300 bg-gray-500 cursor-pointer"></span>
+                                            <span class="w-8 h-8 rounded-full border border-gray-300 bg-green-700 cursor-pointer"></span>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label for="size" class="block text-sm font-medium text-gray-700">ขนาด</label>
+                                        <select id="size" class="mt-1 block w-full md:w-1/2 rounded-md border-gray-300 shadow-sm focus:border-brown-700 focus:ring-brown-700">
+                                            <option>S</option>
+                                            <option>M</option>
+                                            <option selected>L</option>
+                                            <option>XL</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <!-- Quantity and Add to Cart -->
+                                <div class="flex space-x-4">
+                                    <input type="number" id="qty-input" value="1" min="1" class="w-20 text-center border border-gray-300 rounded-lg focus:ring-brown-700 focus:border-brown-700">
+                                    <button onclick="window.appState.addToCart(window.appState.state.productDetails, parseInt(document.getElementById('qty-input').value))"
+                                        class="flex-1 bg-gray-900 text-white text-lg font-bold py-3 px-6 rounded-lg hover:bg-brown-700 vintage-button">
+                                        <i class="fas fa-shopping-basket mr-2"></i> เพิ่มลงตะกร้า
+                                    </button>
+                                </div>
+
+                                <!-- Product Tabs Mock -->
+                                <div class="mt-10">
+                                    <div class="flex border-b border-gray-200">
+                                        <button class="py-3 px-6 text-sm font-medium text-brown-700 border-b-2 border-brown-700">รายละเอียด</button>
+                                        <button class="py-3 px-6 text-sm font-medium text-gray-500 hover:text-gray-700">รีวิว (15)</button>
+                                        <button class="py-3 px-6 text-sm font-medium text-gray-500 hover:text-gray-700">การจัดส่ง</button>
+                                    </div>
+                                    <div class="pt-4 text-sm text-gray-700">
+                                        <ul>
+                                            <li>- วัสดุ: ผ้าแคนวาส Duck Cotton หนา 12 ออนซ์</li>
+                                            <li>- คุณสมบัติ: กันน้ำ, ทนทานต่อการขีดข่วน</li>
+                                            <li>- การดูแล: ซักเครื่องด้วยน้ำเย็น</li>
+                                            <li>- ผลิตใน: ประเทศเม็กซิโก</li>
+                                        </ul>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            },
+
+            // --- Cart Page Renderer ---
+            renderCart() {
+                const cart = this.state.cartItems;
+                const subtotal = cart.reduce((acc, item) => acc + (item.price * item.quantity), 0);
+                const shipping = subtotal > 3000 ? 0.00 : 150.00;
+                const total = subtotal + shipping;
+
+                const formattedSubtotal = subtotal.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+                const formattedShipping = shipping.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+                const formattedTotal = total.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+                return `
+                    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+                        <h1 class="text-4xl font-black text-gray-900 mb-8 text-center uppercase">ตะกร้าสินค้า</h1>
+
+                        ${cart.length === 0 ? `
+                            <div class="p-12 bg-gray-100 rounded-xl text-center shadow-lg">
+                                <i class="fas fa-shopping-cart text-6xl text-gray-400 mb-4"></i>
+                                <p class="text-xl text-gray-600 mb-6">ตะกร้าสินค้าของคุณว่างเปล่า</p>
+                                <button onclick="window.appState.navigate('All Products')" class="bg-brown-700 text-white font-bold py-3 px-6 rounded-lg vintage-button">
+                                    เริ่มช้อปปิ้งเลย!
+                                </button>
+                            </div>
+                        ` : `
+                            <div class="lg:grid lg:grid-cols-3 lg:gap-8">
+                                <!-- Cart Items List -->
+                                <div class="lg:col-span-2 bg-white p-6 rounded-xl shadow-lg overflow-x-auto">
+                                    <table class="min-w-full divide-y divide-gray-200">
+                                        <thead>
+                                            <tr>
+                                                <th class="px-2 py-3 text-left text-xs font-medium text-gray-500 uppercase">สินค้า</th>
+                                                <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 uppercase">ราคา</th>
+                                                <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 uppercase">จำนวน</th>
+                                                <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 uppercase">รวม</th>
+                                                <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 uppercase">ลบ</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="cart-list" class="divide-y divide-gray-200">
+                                            ${cart.map(item => this.renderCartItem(item)).join('')}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                <!-- Order Summary -->
+                                <div class="lg:col-span-1 mt-8 lg:mt-0 bg-white p-6 rounded-xl shadow-lg border-t-4 border-brown-700">
+                                    <h2 class="text-2xl font-bold text-gray-900 mb-4">สรุปคำสั่งซื้อ</h2>
+                                    <div class="space-y-3 text-gray-700">
+                                        <div class="flex justify-between border-b pb-2">
+                                            <span>ยอดรวม (${cart.length} รายการ)</span>
+                                            <span class="font-medium">฿${formattedSubtotal}</span>
+                                        </div>
+                                        <div class="flex justify-between border-b pb-2">
+                                            <span>ค่าจัดส่ง (ฟรี เมื่อเกิน ฿3,000)</span>
+                                            <span class="font-medium text-green-600">${shipping === 0.00 ? 'ฟรี!' : `฿${formattedShipping}`}</span>
+                                        </div>
+                                        <div class="flex justify-between pt-4 border-t-2 border-gray-200">
+                                            <span class="text-xl font-bold">รวมทั้งสิ้น</span>
+                                            <span class="text-xl font-bold text-brown-700">฿${formattedTotal}</span>
+                                        </div>
+                                    </div>
+                                    
+                                    <button id="checkout-button" class="mt-8 bg-brown-700 text-white text-lg font-bold py-3 px-6 rounded-lg w-full hover:bg-gray-900 vintage-button">
+                                        ดำเนินการชำระเงิน <i class="fas fa-arrow-right ml-2"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        `}
+                    </div>
+                `;
+            },
+            renderCartItem(item) {
+                const formattedPrice = item.price.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+                const formattedTotal = (item.price * item.quantity).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+                return `
+                    <tr class="hover:bg-gray-50 transition duration-150">
+                        <td class="px-2 py-4 whitespace-nowrap">
+                            <div class="flex items-center">
+                                <img class="h-16 w-16 rounded-lg object-cover mr-4" src="${item.imageUrl.replace('400x400', '100x100')}" alt="${item.name}">
+                                <div>
+                                    <div class="text-sm font-medium text-gray-900">${item.name}</div>
+                                    <div class="text-xs text-gray-500">สี: ${item.color}</div>
+                                </div>
+                            </div>
+                        </td>
+                        <td class="px-2 py-4 whitespace-nowrap text-center text-sm text-gray-500">฿${formattedPrice}</td>
+                        <td class="px-2 py-4 whitespace-nowrap text-center">
+                            <input type="number" name="quantity" data-id="${item.id}" value="${item.quantity}" min="1" 
+                                class="w-16 text-center border border-gray-300 rounded-lg text-sm focus:ring-brown-700 focus:border-brown-700">
+                        </td>
+                        <td class="px-2 py-4 whitespace-nowrap text-center text-sm font-medium text-gray-900">฿${formattedTotal}</td>
+                        <td class="px-2 py-4 whitespace-nowrap text-center text-sm font-medium">
+                            <button data-id="${item.id}" class="remove-item text-red-600 hover:text-red-900 transition" title="ลบสินค้า">
+                                <i class="fas fa-trash-alt"></i>
+                            </button>
+                        </td>
+                    </tr>
+                `;
+            },
+
+            // --- Checkout Page Renderer ---
+            renderCheckout() {
+                const total = this.state.cartItems.reduce((acc, item) => acc + (item.price * item.quantity), 0);
+                const shippingCost = total > 3000 ? 0.00 : 150.00;
+                const finalTotal = total + shippingCost;
+                const formattedFinalTotal = finalTotal.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+                return `
+                    <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+                        <h1 class="text-4xl font-black text-gray-900 mb-8 text-center uppercase">การสั่งซื้อและชำระเงิน</h1>
+
+                        <!-- Progress Bar -->
+                        <div class="flex justify-between items-center mb-10">
+                            ${this.renderCheckoutStep('ที่อยู่จัดส่ง', 1)}
+                            ${this.renderCheckoutStep('วิธีการชำระเงิน', 2)}
+                            ${this.renderCheckoutStep('ยืนยันคำสั่งซื้อ', 3)}
+                        </div>
+
+                        <!-- Content based on step -->
+                        <div class="bg-white p-8 rounded-xl shadow-lg border-t-4 border-brown-700">
+                            ${this.state.checkoutStep === 1 ? this.renderShippingForm() :
+                               this.state.checkoutStep === 2 ? this.renderPaymentForm(formattedFinalTotal) :
+                               this.state.checkoutStep === 3 ? this.renderOrderReview(formattedFinalTotal) :
+                               this.renderOrderConfirmation()}
+                        </div>
+                    </div>
+                `;
+            },
+            renderCheckoutStep(title, stepNum) {
+                const isCurrent = this.state.checkoutStep === stepNum;
+                const isCompleted = this.state.checkoutStep > stepNum;
+                const color = isCurrent ? 'bg-brown-700 text-white' : isCompleted ? 'bg-green-600 text-white' : 'bg-gray-200 text-gray-500';
+
+                return `
+                    <div class="flex flex-col items-center flex-1">
+                        <div class="w-10 h-10 rounded-full flex items-center justify-center font-bold ${color}">${stepNum}</div>
+                        <span class="text-sm mt-2 hidden sm:block">${title}</span>
+                    </div>
+                    ${stepNum < 3 ? `<div class="flex-1 h-1 ${isCompleted ? 'bg-green-600' : 'bg-gray-200'} mx-2"></div>` : ''}
+                `;
+            },
+            renderShippingForm() {
+                const { name = '', address = '', phone = '', email = '' } = this.state.shippingInfo;
+                return `
+                    <h2 class="text-2xl font-bold mb-6">1. ข้อมูลที่อยู่จัดส่ง</h2>
+                    <form id="shipping-form" class="space-y-4">
+                        ${this.renderInputField('text', 'name', 'ชื่อ-นามสกุล', 'นายสมชาย รักวินเทจ', name)}
+                        ${this.renderInputField('email', 'email', 'อีเมล', 'somchai@email.com', email)}
+                        ${this.renderInputField('tel', 'phone', 'เบอร์โทรศัพท์', '08xxxxxxxx', phone)}
+                        ${this.renderTextareaField('address', 'ที่อยู่จัดส่ง', 'บ้านเลขที่, ถนน, ตำบล, อำเภอ, จังหวัด, รหัสไปรษณีย์', address)}
+                        <button type="submit" class="bg-brown-700 text-white font-bold py-3 px-6 rounded-lg w-full hover:bg-gray-900 vintage-button">
+                            ต่อไป: ชำระเงิน
+                        </button>
+                    </form>
+                `;
+            },
+            renderPaymentForm(formattedTotal) {
+                const { method = 'credit' } = this.state.paymentInfo;
+                return `
+                    <h2 class="text-2xl font-bold mb-6">2. วิธีการชำระเงิน (ยอดรวม: ฿${formattedTotal})</h2>
+                    <form id="payment-form" class="space-y-6">
+                        <div class="space-y-2">
+                            <label class="block text-lg font-medium text-gray-700 mb-2">เลือกช่องทางการชำระเงิน</label>
+                            ${this.renderRadioOption('credit', 'บัตรเครดิต/เดบิต', method)}
+                            ${this.renderRadioOption('transfer', 'โอนเงินผ่านธนาคาร', method)}
+                            ${this.renderRadioOption('cod', 'เก็บเงินปลายทาง (COD)', method)}
+                        </div>
+                        
+                        ${method === 'credit' ? `
+                            <div class="bg-gray-50 p-4 rounded-lg space-y-3 border">
+                                ${this.renderInputField('text', 'cardNumber', 'หมายเลขบัตร', 'xxxx xxxx xxxx xxxx', '')}
+                                <div class="flex space-x-4">
+                                    ${this.renderInputField('text', 'expiryDate', 'วันหมดอายุ (MM/YY)', '05/26', 'w-1/2')}
+                                    ${this.renderInputField('text', 'cvv', 'CVV', '123', 'w-1/2')}
+                                </div>
+                            </div>
+                        ` : ''}
+
+                        <button type="submit" class="bg-brown-700 text-white font-bold py-3 px-6 rounded-lg w-full hover:bg-gray-900 vintage-button">
+                            ต่อไป: ยืนยันคำสั่งซื้อ
+                        </button>
+                    </form>
+                `;
+            },
+            renderOrderReview(formattedTotal) {
+                const { name, address, phone } = this.state.shippingInfo;
+                const paymentMethod = this.state.paymentInfo.method === 'credit' ? 'บัตรเครดิต/เดบิต' :
+                                      this.state.paymentInfo.method === 'transfer' ? 'โอนเงินผ่านธนาคาร' : 'เก็บเงินปลายทาง (COD)';
+
+                return `
+                    <h2 class="text-2xl font-bold mb-6">3. ยืนยันคำสั่งซื้อ</h2>
+                    
+                    <div class="space-y-6">
+                        <!-- Shipping Review -->
+                        <div class="border p-4 rounded-lg bg-gray-50">
+                            <h3 class="font-semibold text-lg mb-2 text-brown-700">ที่อยู่จัดส่ง:</h3>
+                            <p>${name}</p>
+                            <p class="text-sm">${address}</p>
+                            <p class="text-sm">โทร: ${phone}</p>
+                        </div>
+                        
+                        <!-- Payment Review -->
+                        <div class="border p-4 rounded-lg bg-gray-50">
+                            <h3 class="font-semibold text-lg mb-2 text-brown-700">วิธีการชำระเงิน:</h3>
+                            <p>${paymentMethod}</p>
+                        </div>
+                        
+                        <!-- Items Review -->
+                        <div class="border p-4 rounded-lg h-60 overflow-y-auto">
+                            <h3 class="font-semibold text-lg mb-2 text-brown-700">สินค้าในตะกร้า:</h3>
+                            ${this.state.cartItems.map(item => `
+                                <div class="flex justify-between text-sm py-1 border-b last:border-b-0">
+                                    <span>${item.name} (x${item.quantity})</span>
+                                    <span>฿${(item.price * item.quantity).toFixed(2)}</span>
+                                </div>
+                            `).join('')}
+                        </div>
+                        
+                        <!-- Final Total -->
+                        <div class="flex justify-between pt-4 border-t-2 border-gray-900">
+                            <span class="text-2xl font-bold">ยอดรวมสุดท้าย</span>
+                            <span class="text-2xl font-bold text-red-600">฿${formattedTotal}</span>
+                        </div>
+                    </div>
+                    
+                    <button id="confirm-order-button" class="mt-8 bg-red-600 text-white text-lg font-bold py-3 px-6 rounded-lg w-full hover:bg-gray-900 vintage-button">
+                        <i class="fas fa-check-circle mr-2"></i> ยืนยันและชำระเงิน
+                    </button>
+                `;
+            },
+            renderOrderConfirmation() {
+                return `
+                    <div class="text-center py-12">
+                        <i class="fas fa-box-open text-7xl text-green-600 mb-6"></i>
+                        <h2 class="text-3xl font-black text-green-700 mb-4">คำสั่งซื้อสำเร็จแล้ว!</h2>
+                        <p class="text-xl text-gray-700 mb-6">ขอบคุณสำหรับการสั่งซื้อสินค้าวินเทจ Workwear จากเรา</p>
+                        <p class="text-gray-500 mb-8">เราได้ส่งอีเมลยืนยันไปยัง ${this.state.shippingInfo.email || 'อีเมลของคุณ'} แล้ว</p>
+                        <button onclick="window.appState.navigate('Home')" class="bg-brown-700 text-white font-bold py-3 px-6 rounded-lg vintage-button">
+                            กลับสู่หน้าหลัก
+                        </button>
+                    </div>
+                `;
+            },
+            renderRadioOption(value, label, checkedValue) {
+                return `
+                    <label class="flex items-center p-3 rounded-lg border cursor-pointer hover:bg-gray-50 transition">
+                        <input type="radio" name="method" value="${value}" ${value === checkedValue ? 'checked' : ''}
+                                class="h-4 w-4 text-brown-700 focus:ring-brown-700 border-gray-300 mr-3">
+                        <span class="font-medium text-gray-900">${label}</span>
+                    </label>
+                `;
+            },
+            renderInputField(type, id, label, placeholder, value) {
+                return `
+                    <div>
+                        <label for="${id}" class="block text-sm font-medium text-gray-700">${label} <span class="text-red-500">*</span></label>
+                        <input type="${type}" id="${id}" name="${id}" required value="${value}" placeholder="${placeholder}"
+                                class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-3 focus:border-brown-700 focus:ring-brown-700">
+                    </div>
+                `;
+            },
+            renderTextareaField(id, label, placeholder, value) {
+                return `
+                    <div>
+                        <label for="${id}" class="block text-sm font-medium text-gray-700">${label} <span class="text-red-500">*</span></label>
+                        <textarea id="${id}" name="${id}" rows="3" required placeholder="${placeholder}"
+                                class="mt-1 block w-full rounded-md border-gray-300 shadow-sm p-3 focus:border-brown-700 focus:ring-brown-700">${value}</textarea>
+                    </div>
+                `;
+            },
+
+            // --- Page Router ---
+            renderPage() {
+                switch (this.state.page) {
+                    case 'Home':
+                        return this.renderHome();
+                    case 'Men':
+                    case 'Women':
+                    case 'Accessories':
+                        return this.renderProductList(this.state.page, this.state.filteredProducts);
+                    case 'All Products':
+                        return this.renderProductList('สินค้าทั้งหมด', this.state.filteredProducts);
+                    case 'Search':
+                        return this.renderProductList(`ผลการค้นหา: "${this.state.searchTerm}"`, this.state.filteredProducts);
+                    case 'ProductDetails':
+                        return this.renderProductDetails();
+                    case 'Cart':
+                        return this.renderCart();
+                    case 'Checkout':
+                        return this.renderCheckout();
+                    default:
+                        return this.renderHome();
+                }
+            },
+
+            // --- Footer Renderer (Mockup Image 5 Style) ---
+            renderFooter() {
+                return `
+                    <div class="bg-gray-900 text-white mt-12">
+                        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+                            <!-- Newsletter Signup -->
+                            <div class="flex flex-col md:flex-row justify-between items-center border-b border-gray-700 pb-8 mb-8">
+                                <div class="flex items-center mb-4 md:mb-0">
+                                    <div class="text-xl font-bold text-white border-2 border-white p-1 rounded-sm mr-4">VSS</div>
+                                    <span class="text-lg font-semibold">SIGN UP FOR EXCLUSIVE NEWS & OFFERS</span>
+                                </div>
+                                <div class="flex w-full md:w-auto">
+                                    <input type="email" placeholder="Email Address"
+                                        class="p-3 rounded-l-lg text-gray-900 w-full md:w-64 focus:ring-brown-700 focus:border-brown-700">
+                                    <button class="bg-brown-700 text-white font-bold py-3 px-6 rounded-r-lg hover:bg-red-600 transition duration-150">SUBMIT</button>
+                                </div>
+                            </div>
+                            
+                            <!-- Links and Social Media -->
+                            <div class="grid grid-cols-2 md:grid-cols-4 gap-8 text-sm">
+                                <!-- Col 1: Lots -->
+                                <div>
+                                    <h4 class="font-bold text-lg mb-4 text-brown-700">ABOUT VSS</h4>
+                                    <ul class="space-y-2 text-gray-400">
+                                        <li><a href="#" class="hover:text-white">เกี่ยวกับเรา</a></li>
+                                        <li><a href="#" class="hover:text-white">ข้อมูลส่วนตัว</a></li>
+                                        <li><a href="#" class="hover:text-white">ความเป็นส่วนตัว & คุกกี้</a></li>
+                                    </ul>
+                                </div>
+                                <!-- Col 2: Support -->
+                                <div>
+                                    <h4 class="font-bold text-lg mb-4 text-brown-700">SUPPORT INFORMATION</h4>
+                                    <ul class="space-y-2 text-gray-400">
+                                        <li><a href="#" class="hover:text-white">วิธีสั่งซื้อ</a></li>
+                                        <li><a href="#" class="hover:text-white">สถานะคำสั่งซื้อ</a></li>
+                                        <li><a href="#" class="hover:text-white">การจัดส่ง & คืนสินค้า</a></li>
+                                        <li><a href="#" class="hover:text-white">ข้อกำหนด & เงื่อนไข</a></li>
+                                        <li><a href="#" class="hover:text-white">คำถามที่พบบ่อย (FAQs)</a></li>
+                                        <li><a href="#" class="hover:text-white">ติดต่อเรา</a></li>
+                                    </ul>
+                                </div>
+                                <!-- Col 3: Payment Mock -->
+                                <div>
+                                    <h4 class="font-bold text-lg mb-4 text-brown-700">PAYMENT METHODS</h4>
+                                    <p class="text-gray-400 mb-2">บัตรเครดิต / เดบิต:</p>
+                                    <div class="flex space-x-2">
+                                        <img src="https://placehold.co/50x30/FFFFFF/000000?text=VISA" alt="Visa" class="rounded">
+                                        <img src="https://placehold.co/50x30/FFFFFF/000000?text=MASTER" alt="Mastercard" class="rounded">
+                                    </div>
+                                    <p class="text-gray-400 mt-4 mb-2">อื่นๆ:</p>
+                                    <img src="https://placehold.co/50x30/FFFFFF/000000?text=PromptPay" alt="PromptPay" class="rounded">
+                                </div>
+                                <!-- Col 4: Social Media -->
+                                <div>
+                                    <h4 class="font-bold text-lg mb-4 text-brown-700">SOCIAL MEDIA</h4>
+                                    <div class="flex space-x-3 text-2xl">
+                                        <i class="fab fa-facebook-f hover:text-brown-700 cursor-pointer"></i>
+                                        <i class="fab fa-instagram hover:text-brown-700 cursor-pointer"></i>
+                                        <i class="fab fa-twitter hover:text-brown-700 cursor-pointer"></i>
+                                        <i class="fab fa-youtube hover:text-brown-700 cursor-pointer"></i>
+                                        <i class="fab fa-linkedin-in hover:text-brown-700 cursor-pointer"></i>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- Copyright -->
+                            <div class="mt-12 pt-8 border-t border-gray-700 text-center text-sm text-gray-500">
+                                <p>© 2025 VINTAGE STYLE SHOP (Mockup). All Rights Reserved.</p>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }
+        };
+
+        // Initial render called after Firebase initialization check
+        // window.appState.render(); // This is now called inside initFirebase after auth check
+
+        // Initial navigation setup (for the first load before auth resolves)
+        window.appState.navigate('Home');
+
+    </script>
+
+</body>
+</html>
